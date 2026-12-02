@@ -11,10 +11,14 @@ services:
       PEER_HTTP_URL: http://switch-b:8000
       PEER_UDP_HOST: switch-b
       PEER_UDP_PORT: "9000"
+      # 两端共享同一把改配锁（见 app/main.py 的 _ReconfigureLock）
+      RECONFIGURE_LOCK_FILE: /var/lock/vlan/reconfigure.lock
     ports:
       - "18000:8000"   # 宿主机访问 A 的 /docs
     expose:
       - "9000/udp"
+    volumes:
+      - reconfigure-lock:/var/lock/vlan
     networks:
       - drillnet
 
@@ -32,13 +36,19 @@ services:
       PEER_HTTP_URL: http://switch-a:8000
       PEER_UDP_HOST: switch-a
       PEER_UDP_PORT: "9000"
+      RECONFIGURE_LOCK_FILE: /var/lock/vlan/reconfigure.lock
     ports:
       - "18001:8000"   # 宿主机访问 B 的 /docs
     expose:
       - "9000/udp"
+    volumes:
+      - reconfigure-lock:/var/lock/vlan
     networks:
       - drillnet
 
 networks:
   drillnet:
     driver: bridge
+
+volumes:
+  reconfigure-lock:

@@ -30,6 +30,14 @@ class ReconfigureRequest(BaseModel):
     reject_at: Optional[Literal["A", "B"]] = Field(
         default=None, description="故障注入：指定哪一端拒绝改配"
     )
+    wait: bool = Field(
+        default=True,
+        description="遇到另一端正在改配时是否排队等待；false 表示立即返回 409 忙",
+    )
+    wait_timeout_s: float = Field(
+        default=5.0, ge=0, le=30,
+        description="wait=true 时最长排队秒数，超时返回 409 忙",
+    )
 
 
 class HoldRequest(BaseModel):
@@ -93,3 +101,6 @@ class ReconfigureResult(BaseModel):
     final_default_vlans: dict[str, int]
     detail: str
     logs: list[str]
+    transaction_id: str = ""
+    target_pvid: Optional[int] = None
+    busy: bool = False

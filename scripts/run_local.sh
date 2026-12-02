@@ -21,6 +21,8 @@ fi
 [ -x "$VENV_DIR/bin/python" ] && PYBIN="$VENV_DIR/bin/python"
 
 mkdir -p .run
+# 两端共享同一把改配锁（本地双进程等价于 Docker 的共享卷）
+export RECONFIGURE_LOCK_FILE="${RECONFIGURE_LOCK_FILE:-/tmp/vlan-pvid-reconfigure.lock}"
 
 # 交换机 A：HTTP 18000 / UDP 19000
 SWITCH_NAME=A HTTP_PORT=18000 UDP_HOST=127.0.0.1 UDP_PORT=19000 \

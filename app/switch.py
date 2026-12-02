@@ -40,6 +40,10 @@ class ReconfigureRejected(Exception):
     """故障注入：该端拒绝改配。"""
 
 
+class ReconfigureBusy(Exception):
+    """该端已有待提交的改配事务，不得被另一笔改配覆盖。"""
+
+
 class _UdpProtocol(asyncio.DatagramProtocol):
     def __init__(self, engine: "SwitchEngine"):
         self.engine = engine
@@ -79,6 +83,7 @@ class SwitchEngine:
         self._tx_count = 0
         self._rx_count = 0
         self._prepared_pvid: Optional[int] = None
+        self._prepared_token: Optional[str] = None
         self._config_generation = 0
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -154,6 +159,7 @@ class SwitchEngine:
                 "hold_untagged": self._hold_untagged,
                 "hold_all": self._hold_all,
                 "prepared_pvid": self._prepared_pvid,
+                "prepared_token": self._prepared_token,
                 "config_generation": self._config_generation,
                 "held_count": len(self._held),
                 "tx_count": self._tx_count,
@@ -310,40 +316,57 @@ class SwitchEngine:
 
     # ---------- 两阶段改配 ----------
 
-    def prepare(self, new_pvid: int, reject: bool = False) -> dict:
+    def prepare(self, new_pvid: int, reject: bool = False,
+                token: Optional[str] = None) -> dict:
         with self._lock:
             if reject:
                 raise ReconfigureRejected(
                     f"交换机 {self.name} 拒绝改配（故障注入），保持 PVID={self._default_pvid}"
                 )
-            if new_pvid == self._default_pvid:
-                # 允许幂等：准备一个无变化的事务
-                pass
+            # 同一时刻只允许一个待提交事务：另一笔并发改配不得覆盖本端配置，
+            # 也不得触发回滚。协调器据此返回"忙"，由调用方退避重试。
+            if self._prepared_pvid is not None:
+                raise ReconfigureBusy(
+                    f"交换机 {self.name} 已有到 VLAN {self._prepared_pvid} 的待提交改配，"
+                    f"本笔改配到 VLAN {new_pvid} 请稍后重试"
+                )
             self._prepared_pvid = int(new_pvid)
+            self._prepared_token = token
             return {
                 "name": self.name,
                 "prepared_pvid": self._prepared_pvid,
+                "prepared_token": self._prepared_token,
                 "current_pvid": self._default_pvid,
             }
 
-    def commit(self) -> dict:
+    def commit(self, token: Optional[str] = None) -> dict:
         with self._lock:
             if self._prepared_pvid is None:
                 raise RuntimeError(f"交换机 {self.name} 没有待提交的改配事务")
+            # 只允许原事务发起方提交，避免 A 的事务被 B 的协调器提交
+            if self._prepared_token is not None and token != self._prepared_token:
+                raise RuntimeError(
+                    f"交换机 {self.name} 的待提交事务不属于该协调请求"
+                )
             old = self._default_pvid
             self._default_pvid = self._prepared_pvid
             self._prepared_pvid = None
+            self._prepared_token = None
             self._config_generation += 1
             self._log("rx", f"cfg-{uuid.uuid4().hex[:8]}", False, None, None,
                       "", note=f"PVID 提交: {old} -> {self._default_pvid}")
             return {"name": self.name, "default_vlan": self._default_pvid,
                     "generation": self._config_generation}
 
-    def abort(self) -> dict:
+    def abort(self, token: Optional[str] = None) -> dict:
         with self._lock:
-            prepared = self._prepared_pvid
-            self._prepared_pvid = None
-            return {"name": self.name, "aborted_prepared": prepared,
+            aborted = None
+            # 只取消本笔事务；没有 token（显式 /restore 等）时才无条件清空
+            if token is None or token == self._prepared_token:
+                aborted = self._prepared_pvid
+                self._prepared_pvid = None
+                self._prepared_token = None
+            return {"name": self.name, "aborted_prepared": aborted,
                     "default_vlan": self._default_pvid}
 
     def restore_pvid_10(self) -> dict:
@@ -351,6 +374,7 @@ class SwitchEngine:
         with self._lock:
             old = self._default_pvid
             self._prepared_pvid = None
+            self._prepared_token = None
             self._default_pvid = DEFAULT_PVID
             self._config_generation += 1
             self._log("rx", f"cfg-{uuid.uuid4().hex[:8]}", False, None, None,
@@ -364,6 +388,7 @@ class SwitchEngine:
                 self.release_held(discard=True)
             self._default_pvid = DEFAULT_PVID
             self._prepared_pvid = None
+            self._prepared_token = None
             self._hold_untagged = False
             self._hold_all = False
             self._config_generation = 0
